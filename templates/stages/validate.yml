@@ -1,0 +1,34 @@
+parameters:
+- name: proxySelection
+  type: string
+- name: selectedProxies
+  type: string
+
+stages:
+- stage: Validate
+  displayName: 'Stage 1 — Validate Configuration'
+  jobs:
+  - job: ValidateConfig
+    displayName: 'Validate config & build proxy list'
+    steps:
+    - checkout: self
+      persistCredentials: true
+      clean: true
+    - script: |
+        for TOOL in yq apigeelint jq curl zip unzip git grep sed python3; do
+          if ! command -v $TOOL &> /dev/null; then
+            echo "##vso[task.logissue type=error]${TOOL} not installed."
+            exit 1
+          fi
+        done
+        if [ ! -f "config.yml" ]; then
+          echo "##vso[task.logissue type=error]config.yml not found."
+          exit 1
+        fi
+        echo "All tools and config verified."
+        
+      displayName: 'Verify tools & config'
+    - template: ../steps/build-proxy-list.yml
+      parameters:
+        proxySelection: ${{ parameters.proxySelection }}
+        selectedProxies: ${{ parameters.selectedProxies }}

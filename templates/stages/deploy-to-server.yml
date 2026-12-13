@@ -1,0 +1,77 @@
+parameters:
+- name: proxySelection
+  type: string
+- name: selectedProxies
+  type: string
+- name: mgmtUrl
+  type: string
+- name: username
+  type: string
+- name: password
+  type: string
+- name: org
+  type: string
+- name: targetEnv
+  type: string
+- name: envLabel
+  type: string
+- name: azureEnvironment
+  type: string
+- name: sourceBranch
+  type: string
+- name: variableGroup
+  type: string
+- name: dependsOn
+  type: string
+  default: 'PushToRepo'
+- name: applyAutoSubstitutions
+  type: boolean
+  default: false
+- name: toBeDeployed
+  type: boolean
+  default: false
+
+stages:
+- stage: DeployToServer
+  displayName: 'Stage 4 — Deploy to ${{ parameters.envLabel }}'
+  dependsOn: ${{ parameters.dependsOn }}
+  condition: succeeded()
+  jobs:
+  - deployment: ApigeeDeploy
+    displayName: 'Deploy to ${{ parameters.envLabel }} Server'
+    environment: ${{ parameters.azureEnvironment }}
+    variables:
+    - group: ${{ parameters.variableGroup }}
+    - name: SYNCED_COMMIT
+      value: $[ stageDependencies.PushToRepo.GitPush.outputs['syncStep.syncedCommit'] ]
+    - name: TARGET_ENV
+      value: ${{ parameters.targetEnv }}
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+            persistCredentials: true
+            clean: true
+            fetchDepth: 0
+          - script: |
+              set -euo pipefail
+              git fetch origin ${{ parameters.sourceBranch }}
+              test -n "$SYNCED_COMMIT"
+              git checkout --detach "$SYNCED_COMMIT"
+              echo "Working from: $(git log --oneline -1)"
+            displayName: 'Checkout synchronized source commit'
+          - template: ../steps/build-proxy-list.yml
+            parameters:
+              proxySelection: ${{ parameters.proxySelection }}
+              selectedProxies: ${{ parameters.selectedProxies }}
+          - template: ../steps/deploy-to-apigee.yml
+            parameters:
+              mgmtUrl: ${{ parameters.mgmtUrl }}
+              username: ${{ parameters.username }}
+              password: ${{ parameters.password }}
+              org: ${{ parameters.org }}
+              targetEnv: ${{ parameters.targetEnv }}
+              envLabel: ${{ parameters.envLabel }}
+              applyAutoSubstitutions: ${{parameters.applyAutoSubstitutions}}
+              toBeDeployed: ${{parameters.toBeDeployed}}

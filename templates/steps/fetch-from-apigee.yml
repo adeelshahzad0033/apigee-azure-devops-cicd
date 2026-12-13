@@ -1,0 +1,108 @@
+parameters:
+- name: mgmtUrl
+  type: string
+- name: username
+  type: string
+- name: password
+  type: string
+- name: org
+  type: string
+- name: environment
+  type: string
+- name: envLabel
+  type: string
+  default: ''
+
+steps:
+- script: |
+    ENV_LABEL="${{ parameters.envLabel }}"
+    if [ -z "$ENV_LABEL" ]; then ENV_LABEL="${{ parameters.environment }}"; fi
+
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  FETCH & EXPORT FROM ${ENV_LABEL^^} SERVER"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    echo "Testing connectivity to ${EDGE_MGMT_URL}..."
+    HTTP_CODE=$(curl --connect-timeout 10 --max-time 180 -sS -o /dev/null -w "%{http_code}" \
+      -u "${EDGE_USERNAME}:${EDGE_PASSWORD}" \
+      "${EDGE_MGMT_URL}/v1/organizations/${{ parameters.org }}")
+
+    if [ "$HTTP_CODE" != "200" ]; then
+      echo "##vso[task.logissue type=error]Cannot reach Management Server. HTTP $HTTP_CODE"
+      exit 1
+    fi
+    echo "Management Server reachable. HTTP $HTTP_CODE"
+
+    PROXY_LIST_FILE="${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+    mkdir -p proxies
+    SYNC_SUMMARY=""
+    FAIL_COUNT=0
+
+    while IFS= read -r PROXY; do
+      [ -z "$PROXY" ] && continue
+
+      echo ""
+      echo "────────────────────────────────────────"
+      echo "Processing: ${PROXY}"
+      echo "────────────────────────────────────────"
+
+      DEPLOY_RESPONSE=$(curl --connect-timeout 10 --max-time 180 -sSf \
+        -u "${EDGE_USERNAME}:${EDGE_PASSWORD}" \
+        "${EDGE_MGMT_URL}/v1/organizations/${{ parameters.org }}/environments/${{ parameters.environment }}/apis/${PROXY}/deployments" \
+        2>/dev/null) || true
+
+      if [ -z "$DEPLOY_RESPONSE" ]; then
+        echo "##vso[task.logissue type=warning]No deployment info for ${PROXY}. Skipping."
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+      fi
+
+      REV=$(echo "$DEPLOY_RESPONSE" | jq -r '
+        [ (.aPIProxy[0].revision // .revision // [])[] | .name ] | if length == 1 then .[0] else empty end' 2>/dev/null)
+
+      if [ -z "$REV" ]; then
+        echo "##vso[task.logissue type=warning]No active revision for ${PROXY}. Skipping."
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+      fi
+
+      echo "Active revision: ${REV}"
+
+      HTTP_DL=$(curl --connect-timeout 10 --max-time 180 -sS -o "proxies/${PROXY}.zip" -w "%{http_code}" \
+        -u "${EDGE_USERNAME}:${EDGE_PASSWORD}" \
+        "${EDGE_MGMT_URL}/v1/organizations/${{ parameters.org }}/apis/${PROXY}/revisions/${REV}?format=bundle")
+
+      if [ "$HTTP_DL" != "200" ]; then
+        echo "##vso[task.logissue type=warning]Download failed for ${PROXY} rev ${REV}. HTTP $HTTP_DL"
+        rm -f "proxies/${PROXY}.zip"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+      fi
+
+      rm -rf "proxies/${PROXY}"
+      if ! unzip -oq "proxies/${PROXY}.zip" -d "proxies/${PROXY}" || [ ! -d "proxies/${PROXY}/apiproxy" ]; then
+        rm -rf "proxies/${PROXY}" "proxies/${PROXY}.zip"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+      fi
+      rm -f "proxies/${PROXY}.zip"
+
+      echo "Exported ${PROXY} (rev ${REV})"
+      SYNC_SUMMARY="${SYNC_SUMMARY}\n  - ${PROXY} (rev ${REV})"
+
+    done < "$PROXY_LIST_FILE"
+
+    echo ""
+    echo -e "Exported:${SYNC_SUMMARY}"
+    echo "Failed/Skipped: ${FAIL_COUNT}"
+
+    if [ "$FAIL_COUNT" -ge 1 ]; then
+      echo "##vso[task.logissue type=error]One or more proxies failed to export."
+      exit 1
+    fi
+  displayName: 'Fetch proxy bundles from Apigee ${{ parameters.envLabel }}'
+  name: fetchStep
+  env:
+    EDGE_USERNAME: ${{ parameters.username }}
+    EDGE_PASSWORD: ${{ parameters.password }}
+    EDGE_MGMT_URL: ${{ parameters.mgmtUrl }}

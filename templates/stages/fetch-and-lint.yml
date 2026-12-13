@@ -1,0 +1,56 @@
+parameters:
+- name: proxySelection
+  type: string
+- name: selectedProxies
+  type: string
+- name: mgmtUrl
+  type: string
+- name: username
+  type: string
+- name: password
+  type: string
+- name: org
+  type: string
+- name: sourceEnv
+  type: string
+- name: envLabel
+  type: string
+- name: excludedRules
+  type: string
+
+stages:
+- stage: FetchAndLint
+  displayName: 'Stage 2 — Fetch Proxies & Lint'
+  dependsOn: Validate
+  jobs:
+  - job: FetchAndLint
+    displayName: 'Export from Apigee ${{ parameters.envLabel }} + apigeelint'
+    steps:
+    - checkout: self
+      persistCredentials: true
+      clean: true
+    - template: ../steps/build-proxy-list.yml
+      parameters:
+        proxySelection: ${{ parameters.proxySelection }}
+        selectedProxies: ${{ parameters.selectedProxies }}
+    - template: ../steps/fetch-from-apigee.yml
+      parameters:
+        mgmtUrl: ${{ parameters.mgmtUrl }}
+        username: ${{ parameters.username }}
+        password: ${{ parameters.password }}
+        org: ${{ parameters.org }}
+        environment: ${{ parameters.sourceEnv }}
+        envLabel: ${{ parameters.envLabel }}
+    - template: ../steps/run-apigeelint.yml
+      parameters:
+        excludedRules: ${{ parameters.excludedRules }}
+    - bash: |
+        set -euo pipefail
+        mkdir -p "$(Build.ArtifactStagingDirectory)/exported-proxies"
+        while IFS= read -r proxy; do
+          cp -r "proxies/$proxy" "$(Build.ArtifactStagingDirectory)/exported-proxies/"
+        done < "${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+      displayName: 'Stage linted bundles'
+    - publish: $(Build.ArtifactStagingDirectory)/exported-proxies
+      artifact: exported-proxies
+      displayName: 'Publish linted bundles'

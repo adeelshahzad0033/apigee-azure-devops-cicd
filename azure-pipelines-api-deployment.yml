@@ -1,0 +1,108 @@
+trigger: none
+pr: none
+
+parameters:
+- name: sourceEnv
+  displayName: 'Source environment (API proxies are fetched from here)'
+  type: string
+  values: [dev, uat, sandbox, prod]
+- name: targetEnv
+  displayName: 'Target environment (API proxies are pushed here)'
+  type: string
+  values: [dev, uat, sandbox, prod]
+- name: proxySelection
+  displayName: 'Deployment mode (enter the API proxy name as defined in the config.yml file)'
+  type: string
+  default: 'select'
+  values: [all, select]
+- name: selectedProxies
+  displayName: 'Proxy names (leave N/A for all)'
+  type: string
+  default: 'N/A'
+- name: applyAutoSubstitutions
+  displayName: 'Apply modifications from config.yml? (false = use manually edited files)'
+  type: boolean
+  default: false
+- name: toBeDeployed
+  displayName: 'Deploy the imported revision on the target environment? (false = import only)'
+  type: boolean
+  default: false
+
+pool:
+  name: 'Demo-Apigee-Linux'
+
+variables:
+  - group: 'demo-apigee-vars-${{ parameters.sourceEnv }}'   # source MS for Stage 2
+  - name: APIGEE_ORG
+    value: 'demo-org'
+  - name: LINT_EXCLUDED_RULES
+    value: ''
+
+  # ── Map lowercase targetEnv → Azure DevOps environment name ──
+  - ${{ if eq(parameters.targetEnv, 'dev') }}:
+    - name: TARGET_AZURE_ENV
+      value: 'Demo-Apigee-Dev'
+  - ${{ if eq(parameters.targetEnv, 'uat') }}:
+    - name: TARGET_AZURE_ENV
+      value: 'Demo-Apigee-UAT'
+  - ${{ if eq(parameters.targetEnv, 'sandbox') }}:
+    - name: TARGET_AZURE_ENV
+      value: 'Demo-Apigee-Sandbox'
+  - ${{ if eq(parameters.targetEnv, 'prod') }}:
+    - name: TARGET_AZURE_ENV
+      value: 'Demo-Apigee-Prod'
+
+stages:
+- template: templates/stages/validate.yml
+  parameters:
+    proxySelection: ${{ parameters.proxySelection }}
+    selectedProxies: ${{ parameters.selectedProxies }}
+
+- template: templates/stages/fetch-and-lint.yml
+  parameters:
+    proxySelection: ${{ parameters.proxySelection }}
+    selectedProxies: ${{ parameters.selectedProxies }}
+    mgmtUrl: $(APIGEE_MGMT_URL)
+    username: $(APIGEE_USERNAME)
+    password: $(APIGEE_PASSWORD)
+    org: $(APIGEE_ORG)
+    sourceEnv: ${{ parameters.sourceEnv }}
+    envLabel: ${{ parameters.sourceEnv }}
+    excludedRules: $(LINT_EXCLUDED_RULES)
+
+- template: templates/stages/push-to-repo.yml
+  parameters:
+    proxySelection: ${{ parameters.proxySelection }}
+    selectedProxies: ${{ parameters.selectedProxies }}
+    targetBranch: ${{ parameters.sourceEnv }}
+    commitPrefix: 'Automated Sync from ${{ parameters.sourceEnv }} Apigee'
+
+- template: templates/stages/deploy-to-server.yml
+  parameters:
+    proxySelection: ${{ parameters.proxySelection }}
+    selectedProxies: ${{ parameters.selectedProxies }}
+    mgmtUrl: $(APIGEE_MGMT_URL)
+    username: $(APIGEE_USERNAME)
+    password: $(APIGEE_PASSWORD)
+    org: $(APIGEE_ORG)
+    targetEnv: ${{ parameters.targetEnv }}
+    envLabel: ${{ parameters.targetEnv }}
+    azureEnvironment: ${{ variables.TARGET_AZURE_ENV }}
+    sourceBranch: ${{ parameters.sourceEnv }}
+    variableGroup: 'demo-apigee-vars-${{ parameters.targetEnv }}'
+    applyAutoSubstitutions: ${{ parameters.applyAutoSubstitutions }}
+    toBeDeployed: ${{ parameters.toBeDeployed }}
+
+# ── Stage 5: only when the target is prod AND the revision was actually deployed ──
+- ${{ if and(eq(parameters.targetEnv, 'prod'), eq(parameters.toBeDeployed, true)) }}:
+  - template: templates/stages/fetch-and-push-prod.yml
+    parameters:
+      proxySelection: ${{ parameters.proxySelection }}
+      selectedProxies: ${{ parameters.selectedProxies }}
+      mgmtUrl: $(APIGEE_MGMT_URL)
+      username: $(APIGEE_USERNAME)
+      password: $(APIGEE_PASSWORD)
+      org: $(APIGEE_ORG)
+      sourceEnv: 'prod'
+      targetBranch: 'prod'
+      variableGroup: 'demo-apigee-vars-prod'

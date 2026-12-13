@@ -1,0 +1,52 @@
+parameters:
+- name: proxySelection
+  type: string
+- name: selectedProxies
+  type: string
+
+steps:
+- script: |
+    SELECTION="${{ parameters.proxySelection }}"
+    SELECTED="$SELECTED_PROXIES"
+    if [ "$SELECTED" = "N/A" ]; then SELECTED=""; fi
+
+    if [ "$SELECTION" = "select" ] && [ -z "$SELECTED" ]; then
+      echo "##vso[task.logissue type=error]'select' was chosen but no proxy names were provided."
+      exit 1
+    fi
+
+    set -euo pipefail
+    TOTAL_COUNT=$(yq '.proxies | length' config.yml)
+    PROXY_LIST_FILE="${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+    > "$PROXY_LIST_FILE"
+
+    if [ "$SELECTION" = "all" ]; then
+      echo "Mode: ALL proxies"
+      for i in $(seq 0 $((TOTAL_COUNT - 1))); do
+        yq -r ".proxies[$i].name" config.yml >> "$PROXY_LIST_FILE"
+      done
+    else
+      echo "Mode: SELECTED proxies — ${SELECTED}"
+      IFS=',' read -ra PROXY_ARRAY <<< "$SELECTED"
+      for P in "${PROXY_ARRAY[@]}"; do
+        P_CLEAN=$(echo "$P" | tr -d '[:space:]')
+        [[ "$P_CLEAN" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || exit 1
+        FOUND=$(yq ".proxies[] | select(.name == \"${P_CLEAN}\") | .name" config.yml)
+        if [ -z "$FOUND" ]; then
+          echo "##vso[task.logissue type=error]Proxy '${P_CLEAN}' not found in config.yml."
+          exit 1
+        fi
+        echo "$P_CLEAN" >> "$PROXY_LIST_FILE"
+      done
+    fi
+
+    test -s "$PROXY_LIST_FILE"
+    if grep -Evq "^[A-Za-z0-9][A-Za-z0-9._-]*$" "$PROXY_LIST_FILE"; then
+      echo "Invalid proxy name"; exit 1
+    fi
+    sort -u -o "$PROXY_LIST_FILE" "$PROXY_LIST_FILE"
+    echo "Proxies selected:"
+    cat "$PROXY_LIST_FILE" | while read -r P; do echo "  - $P"; done
+  displayName: 'Build proxy list'
+  env:
+    SELECTED_PROXIES: ${{ parameters.selectedProxies }}

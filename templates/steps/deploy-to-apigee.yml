@@ -1,0 +1,188 @@
+parameters:
+- name: mgmtUrl
+  type: string
+- name: username
+  type: string
+- name: password
+  type: string
+- name: org
+  type: string
+- name: targetEnv
+  type: string
+- name: envLabel
+  type: string
+  default: ''
+- name: applyAutoSubstitutions
+  type: boolean
+  default: false
+- name: toBeDeployed
+  type: boolean
+  default: false
+
+steps:
+- script: |
+    set -o pipefail
+    ENV_LABEL="${{ parameters.envLabel }}"
+    if [ -z "$ENV_LABEL" ]; then ENV_LABEL="${{ parameters.targetEnv }}"; fi
+
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  DEPLOY TO ${ENV_LABEL^^} APIGEE SERVER"
+    echo "  Target: ${EDGE_MGMT_URL}"
+    echo "  Env:    ${{ parameters.targetEnv }}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    # ── Validate connectivity ──
+    HTTP_CODE=$(curl --connect-timeout 10 --max-time 180 -sS -o /dev/null -w "%{http_code}" \
+      -u "${EDGE_USERNAME}:${EDGE_PASSWORD}" \
+      "${EDGE_MGMT_URL}/v1/organizations/${{ parameters.org }}")
+
+    if [ "$HTTP_CODE" != "200" ]; then
+      echo "##vso[task.logissue type=error]Cannot reach MS. HTTP $HTTP_CODE"
+      exit 1
+    fi
+    echo "Management Server reachable."
+
+    PROXY_LIST_FILE="${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+    TARGET_ENV="${{ parameters.targetEnv }}"
+    SUCCESS_COUNT=0
+    FAIL_COUNT=0
+    DEPLOY_SUMMARY=""
+
+    while IFS= read -r PROXY; do
+      [ -z "$PROXY" ] && continue
+      
+      echo "────────────────────────────────────────"
+      echo "Processing: ${PROXY}"
+      echo "────────────────────────────────────────"
+      
+      if [ ! -d "proxies/${PROXY}" ]; then
+          echo "##vso[task.logissue type=warning]proxies/${PROXY} not found."
+          FAIL_COUNT=$((FAIL_COUNT + 1))
+          continue
+      fi
+      
+      if [ "${{ parameters.applyAutoSubstitutions }}" = "True" ]; then
+      
+          echo "→ Auto-substitution enabled — applying VHost + LB changes..."
+      
+          # ── Read target values from config.yml (only needed here) ──
+          TARGET_VHOST=$(yq ".proxies[] | select(.name == \"${PROXY}\") | .virtualhost.${TARGET_ENV}" config.yml | tr -d '"')
+          TARGET_LB=$(yq ".proxies[] | select(.name == \"${PROXY}\") | .loadbalancer.${TARGET_ENV}" config.yml | tr -d '"')
+      
+          echo "  VirtualHost → ${TARGET_VHOST}"
+          echo "  LoadBalancer → ${TARGET_LB}"
+      
+          # ── Validate VHost is defined ──
+          if [[ ! "$TARGET_VHOST" =~ ^[A-Za-z0-9._-]+$ ]] || { [ "$TARGET_LB" != "null" ] && [ -n "$TARGET_LB" ] && [[ ! "$TARGET_LB" =~ ^[A-Za-z0-9._-]+$ ]]; }; then
+          echo "##vso[task.logissue type=error]No virtualhost.${TARGET_ENV} for ${PROXY}."
+          FAIL_COUNT=$((FAIL_COUNT + 1))
+          continue
+          fi
+      
+          if ! python3 - "$PROXY" "$TARGET_VHOST" "$TARGET_LB" <<'PYXML'
+    import sys
+    from pathlib import Path
+    import xml.etree.ElementTree as ET
+    proxy, vhost, server = sys.argv[1:]
+    root = Path("proxies") / proxy / "apiproxy"
+    for file in (root / "proxies").glob("*.xml"):
+        tree = ET.parse(file)
+        nodes = tree.findall("./HTTPProxyConnection/VirtualHost")
+        if len(nodes) > 1:
+            raise ValueError(f"Multiple virtual hosts require explicit mapping: {file.name}")
+        if nodes:
+            nodes[0].text = vhost
+            tree.write(file, encoding="utf-8", xml_declaration=True)
+    if server not in ("", "null"):
+        for file in (root / "targets").glob("*.xml"):
+            tree = ET.parse(file)
+            nodes = tree.findall("./HTTPTargetConnection/LoadBalancer/Server")
+            if len(nodes) > 1:
+                raise ValueError(f"Multiple target servers require explicit mapping: {file.name}")
+            if nodes:
+                nodes[0].set("name", server)
+                tree.write(file, encoding="utf-8", xml_declaration=True)
+    PYXML
+          then
+            FAIL_COUNT=$((FAIL_COUNT + 1))
+            continue
+          fi
+
+      else
+      
+          echo "→ Auto-substitution disabled — using manually edited files as-is."
+      
+      fi
+      
+      # ── B1: Package ──
+      cd "proxies/${PROXY}" || exit 1
+      rm -f "${AGENT_TEMPDIRECTORY}/${BUILD_BUILDID}_${PROXY}_${TARGET_ENV}.zip"
+      if ! zip -rq "${AGENT_TEMPDIRECTORY}/${BUILD_BUILDID}_${PROXY}_${TARGET_ENV}.zip" apiproxy; then
+        cd "$BUILD_SOURCESDIRECTORY"
+        FAIL_COUNT=$((FAIL_COUNT + 1)); continue
+      fi
+      cd "$BUILD_SOURCESDIRECTORY"
+
+      # ── B2: Import ──
+      IMPORT_RESP=$(curl --connect-timeout 10 --max-time 180 -sS -w "\n%{http_code}" -X POST \
+        "${EDGE_MGMT_URL}/v1/organizations/${{ parameters.org }}/apis?action=import&name=${PROXY}" \
+        -u "${EDGE_USERNAME}:${EDGE_PASSWORD}" \
+        -F "file=@${AGENT_TEMPDIRECTORY}/${BUILD_BUILDID}_${PROXY}_${TARGET_ENV}.zip")
+
+      IMPORT_HTTP=$(echo "$IMPORT_RESP" | tail -1)
+      IMPORT_BODY=$(echo "$IMPORT_RESP" | sed '$d')
+      rm -f "${AGENT_TEMPDIRECTORY}/${BUILD_BUILDID}_${PROXY}_${TARGET_ENV}.zip"
+
+      NEW_REV=$(echo "$IMPORT_BODY" | jq -r '.revision // empty' 2>/dev/null)
+      if [[ ! "$IMPORT_HTTP" =~ ^2[0-9][0-9]$ ]] || [[ ! "$NEW_REV" =~ ^[0-9]+$ ]]; then
+        echo "##vso[task.logissue type=error]Import failed. HTTP $IMPORT_HTTP"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+      fi
+      echo "  Imported rev: ${NEW_REV}"
+
+      # ── B3: Optional deployment ──
+
+      if [ "${{ parameters.toBeDeployed }}" = "True" ]; then
+
+          # ── B4: Deploy with revision override ──
+          DEPLOY_HTTP=$(curl --connect-timeout 10 --max-time 180 -sS -o "${AGENT_TEMPDIRECTORY}/deploy_resp-${BUILD_BUILDID}.json" -w "%{http_code}" -X POST \
+            "${EDGE_MGMT_URL}/v1/organizations/${{ parameters.org }}/environments/${TARGET_ENV}/apis/${PROXY}/revisions/${NEW_REV}/deployments" \
+            -u "${EDGE_USERNAME}:${EDGE_PASSWORD}" \
+            -H "Content-Type: application/x-www-form-urlencoded" -d "override=true")
+
+          if [ "$DEPLOY_HTTP" != "200" ] && [ "$DEPLOY_HTTP" != "201" ]; then
+            echo "##vso[task.logissue type=error]Deploy failed. HTTP $DEPLOY_HTTP"
+            # Do not print management response bodies into logs.
+            FAIL_COUNT=$((FAIL_COUNT + 1))
+            continue
+          fi
+
+          echo "  Deployed ${PROXY} rev ${NEW_REV} to ${TARGET_ENV}"
+          SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+          DEPLOY_SUMMARY="${DEPLOY_SUMMARY}\n  - ${PROXY} (rev ${NEW_REV})"
+
+      else
+
+          echo "→ Deployment mode disabled — Skipping deployment..."
+          SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+          DEPLOY_SUMMARY="${DEPLOY_SUMMARY}\n - ${PROXY} imported (rev ${NEW_REV}); not deployed"
+      
+      fi
+
+    done < "$PROXY_LIST_FILE"
+
+    echo ""
+    echo -e "Succeeded: ${SUCCESS_COUNT}${DEPLOY_SUMMARY}"
+    echo "Failed: ${FAIL_COUNT}"
+
+    if [ "$FAIL_COUNT" -gt 0 ]; then
+      echo "##vso[task.logissue type=error]One or more imports or deployments failed."
+      exit 1
+    fi
+    echo "Completed successfully: ${SUCCESS_COUNT}"
+  displayName: 'Deploy to ${{ parameters.envLabel }}'
+  env:
+    EDGE_USERNAME: ${{ parameters.username }}
+    EDGE_PASSWORD: ${{ parameters.password }}
+    EDGE_MGMT_URL: ${{ parameters.mgmtUrl }}

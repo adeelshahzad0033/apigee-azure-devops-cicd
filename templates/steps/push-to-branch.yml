@@ -1,0 +1,85 @@
+parameters:
+- name: targetBranch
+  type: string
+- name: commitPrefix
+  type: string
+  default: 'Automated Sync'
+
+steps:
+- script: |
+    set -euo pipefail
+    BRANCH="${{ parameters.targetBranch }}"
+
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  PUSH TO ${BRANCH^^} BRANCH"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    git config user.email "automation@example.invalid"
+    git config user.name "api-automation"
+
+    PROXY_LIST_FILE="${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+
+    # ── Save fetched proxies ──
+    if [ -d "proxies" ]; then
+      rm -rf "${AGENT_TEMPDIRECTORY}/fetched-proxies-${BUILD_BUILDID}"
+      mkdir -p "${AGENT_TEMPDIRECTORY}/fetched-proxies-${BUILD_BUILDID}"
+      while IFS= read -r PROXY; do
+        [ -z "$PROXY" ] && continue
+        if [ -d "proxies/${PROXY}" ]; then
+          cp -r "proxies/${PROXY}" "${AGENT_TEMPDIRECTORY}/fetched-proxies-${BUILD_BUILDID}/${PROXY}"
+        else
+          echo "Missing exported proxy: $PROXY"; exit 1
+        fi
+      done < "$PROXY_LIST_FILE"
+    else
+      echo "##vso[task.logissue type=error]proxies/ not found."
+      exit 1
+    fi
+
+    # ── Checkout target branch ──
+    git fetch origin ${BRANCH}
+    git checkout -f -B ${BRANCH} origin/${BRANCH}
+    echo "Branch ${BRANCH} at: $(git log --oneline -1)"
+
+    # ── Restore fetched proxies ──
+    mkdir -p proxies
+    while IFS= read -r PROXY; do
+      [ -z "$PROXY" ] && continue
+      if [ -d "${AGENT_TEMPDIRECTORY}/fetched-proxies-${BUILD_BUILDID}/${PROXY}" ]; then
+        rm -rf "proxies/${PROXY}"
+        cp -r "${AGENT_TEMPDIRECTORY}/fetched-proxies-${BUILD_BUILDID}/${PROXY}" "proxies/${PROXY}"
+      fi
+    done < "$PROXY_LIST_FILE"
+    rm -rf "${AGENT_TEMPDIRECTORY}/fetched-proxies-${BUILD_BUILDID}/"
+
+    # ── Stage only selected proxies ──
+    while IFS= read -r PROXY; do
+      [ -z "$PROXY" ] && continue
+      [ -d "proxies/${PROXY}" ] && git add "proxies/${PROXY}/"
+    done < "$PROXY_LIST_FILE"
+
+    if git diff --cached --quiet; then
+      echo "##vso[task.complete result=Succeeded;]No changes — branch already in sync."
+      echo "##vso[task.setvariable variable=syncedCommit;isOutput=true]$(git rev-parse HEAD)"
+      exit 0
+    fi
+
+    CHANGED=$(git diff --cached --name-only | grep "^proxies/" | cut -d'/' -f2 | sort -u | tr '\n' ', ' | sed 's/,$//')
+    git commit -m "${{ parameters.commitPrefix }}: ${CHANGED} [skip ci] | Pipeline $(Build.BuildNumber)"
+
+    PUSH_CODE=0
+    PUSH_OUTPUT=$(git push origin ${BRANCH} 2>&1) || PUSH_CODE=$?
+
+    echo "$PUSH_OUTPUT"
+
+    if [ $PUSH_CODE -eq 0 ]; then
+      echo "##vso[task.setvariable variable=syncedCommit;isOutput=true]$(git rev-parse HEAD)"
+      echo "##vso[task.complete result=Succeeded;]Pushed: ${CHANGED}"
+    else
+      echo "##vso[task.logissue type=error]Push failed."
+      if echo "$PUSH_OUTPUT" | grep -q "TF401027"; then echo "FIX: Grant 'Contribute' permission."; fi
+      if echo "$PUSH_OUTPUT" | grep -q "non-fast-forward"; then echo "FIX: Re-run pipeline."; fi
+      exit 1
+    fi
+  displayName: 'Push to ${{ parameters.targetBranch }} branch'
+  name: syncStep

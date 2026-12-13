@@ -1,0 +1,44 @@
+parameters:
+- name: proxySelection
+  type: string
+- name: selectedProxies
+  type: string
+- name: targetBranch
+  type: string
+- name: commitPrefix
+  type: string
+  default: 'Automated Sync'
+- name: dependsOn
+  type: string
+  default: 'FetchAndLint'
+
+stages:
+- stage: PushToRepo
+  displayName: 'Stage 3 — Push to ${{ parameters.targetBranch }} branch'
+  dependsOn: ${{ parameters.dependsOn }}
+  condition: succeeded()
+  jobs:
+  - job: GitPush
+    displayName: 'Commit & push to ${{ parameters.targetBranch }}'
+    steps:
+    - checkout: self
+      persistCredentials: true
+      clean: true
+    - template: ../steps/build-proxy-list.yml
+      parameters:
+        proxySelection: ${{ parameters.proxySelection }}
+        selectedProxies: ${{ parameters.selectedProxies }}
+    - download: current
+      artifact: exported-proxies
+    - bash: |
+        set -euo pipefail
+        mkdir -p proxies
+        while IFS= read -r proxy; do
+          rm -rf "proxies/$proxy"
+          cp -r "$(Pipeline.Workspace)/exported-proxies/$proxy" "proxies/$proxy"
+        done < "${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+      displayName: 'Restore linted bundles'
+    - template: ../steps/push-to-branch.yml
+      parameters:
+        targetBranch: ${{ parameters.targetBranch }}
+        commitPrefix: ${{ parameters.commitPrefix }}

@@ -1,0 +1,53 @@
+parameters:
+- name: proxySelection
+  type: string
+- name: selectedProxies
+  type: string
+- name: mgmtUrl
+  type: string
+- name: username
+  type: string
+- name: password
+  type: string
+- name: org
+  type: string
+- name: sourceEnv
+  type: string
+- name: targetBranch
+  type: string
+- name: variableGroup
+  type: string
+- name: dependsOn
+  type: string
+  default: 'DeployToServer'
+
+stages:
+- stage: FetchAndPushProd
+  displayName: 'Stage 5 — Fetch from Prod MS & Push to ${{ parameters.targetBranch }}'
+  dependsOn: ${{ parameters.dependsOn }}
+  condition: succeeded()
+  jobs:
+  - job: FetchAndPushProd
+    displayName: 'Export from Prod MS & push to ${{ parameters.targetBranch }}'
+    variables:
+    - group: ${{ parameters.variableGroup }}
+    steps:
+    - checkout: self
+      persistCredentials: true
+      clean: true
+    - template: ../steps/build-proxy-list.yml
+      parameters:
+        proxySelection: ${{ parameters.proxySelection }}
+        selectedProxies: ${{ parameters.selectedProxies }}
+    - template: ../steps/fetch-from-apigee.yml
+      parameters:
+        mgmtUrl: ${{ parameters.mgmtUrl }}
+        username: ${{ parameters.username }}
+        password: ${{ parameters.password }}
+        org: ${{ parameters.org }}
+        environment: ${{ parameters.sourceEnv }}
+        envLabel: 'Production'
+    - template: ../steps/push-to-branch.yml
+      parameters:
+        targetBranch: ${{ parameters.targetBranch }}
+        commitPrefix: 'Production Deploy — exported from Prod MS'

@@ -1,0 +1,13 @@
+# Fictional sample. Replace only with approved environment resource names.
+proxies:
+  - name: demo-customer-v1
+    virtualhost:
+      dev: demo-dev-https
+      uat: demo-uat-https
+      sandbox: demo-sandbox-https
+      prod: demo-prod-https
+    loadbalancer:
+      dev: ts-demo-dev
+      uat: ts-demo-uat
+      sandbox: ts-demo-sandbox
+      prod: ts-demo-prod

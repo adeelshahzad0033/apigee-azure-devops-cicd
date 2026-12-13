@@ -1,0 +1,56 @@
+parameters:
+- name: excludedRules
+  type: string
+  default: ''
+
+steps:
+- script: |
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  APIGEELINT CHECKS"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    echo "apigeelint version: $(apigeelint --version 2>/dev/null || echo 'unknown')"
+
+    EXCLUDED="${{ parameters.excludedRules }}"
+    echo "Excluded: ${EXCLUDED}"
+    echo ""
+
+    PROXY_LIST_FILE="${AGENT_TEMPDIRECTORY}/proxy-list-${BUILD_BUILDID}.txt"
+    if [ ! -f "$PROXY_LIST_FILE" ]; then
+      echo "##vso[task.logissue type=error]Proxy list not found."
+      exit 1
+    fi
+
+    LINT_PASSED=0
+    LINT_FAILED=0
+    LINT_SKIPPED=0
+    LINT_REPORT=""
+
+    while IFS= read -r PROXY; do
+      [ -z "$PROXY" ] && continue
+      if [ -d "proxies/${PROXY}/apiproxy" ]; then
+        echo "Linting: ${PROXY}"
+        ARGS=()
+        if [ -n "$EXCLUDED" ]; then ARGS=(-e "$EXCLUDED"); fi
+        apigeelint -s "proxies/${PROXY}/apiproxy" -f table.js "${ARGS[@]}"
+        if [ $? -ne 0 ]; then
+          LINT_FAILED=$((LINT_FAILED + 1))
+          LINT_REPORT="${LINT_REPORT}\n  FAIL: ${PROXY}"
+        else
+          LINT_PASSED=$((LINT_PASSED + 1))
+          LINT_REPORT="${LINT_REPORT}\n  PASS: ${PROXY}"
+        fi
+      else
+        LINT_SKIPPED=$((LINT_SKIPPED + 1))
+        LINT_REPORT="${LINT_REPORT}\n  SKIP: ${PROXY}"
+      fi
+    done < "$PROXY_LIST_FILE"
+
+    echo -e "\nLint Summary:${LINT_REPORT}"
+    echo "Passed: ${LINT_PASSED} | Failed: ${LINT_FAILED} | Skipped: ${LINT_SKIPPED}"
+
+    if [ "$LINT_FAILED" -gt 0 ] || [ "$LINT_SKIPPED" -gt 0 ]; then
+      echo "##vso[task.complete result=Failed;]${LINT_FAILED} proxy(s) failed lint."
+      exit 1
+    fi
+  displayName: 'Run apigeelint'
