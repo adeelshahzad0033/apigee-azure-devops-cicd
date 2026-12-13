@@ -37,4 +37,3 @@ Read [setup and execution](docs/setup-and-execution.md) before configuring any e
 
 The original five-stage design and management API workflow have been retained. This portfolio version replaces customer names and Git identity, omits four unused alternative templates, introduces explicit artifact transfer, fixes the proxy-list path, selects the synchronized commit, maps credentials into script environment variables, removes inherited lint exclusions, replaces direct undeployment with revision override, adds stricter failure handling and uses XML-aware substitutions for the supported single-value mapping model. The sample inventory and documentation are newly created.
 
-Static checks are recorded in `docs/validation.md`. Live Azure DevOps template expansion, Apigee deployment, runtime health and approvals have not been verified. Automatic rollback and application smoke tests are not implemented. This is not a production-ready certification.
